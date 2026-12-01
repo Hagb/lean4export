@@ -43,6 +43,8 @@ structure State where
   /-- Maps the name of an inductive type to a list of names of corresponding recursors.
   This is used to facilitate exporting of related inductives, constructors, and recursors as a unit. -/
   recursorMap : NameMap NameSet := {}
+  renameLastToUnknown : Bool := false
+  nameToUnknown : Option Name := none
 
 abbrev M := ReaderT Context <| StateT State IO
 
@@ -70,6 +72,7 @@ def initState (env : Environment) (cliOptions : List String := []) : M Unit := d
   modify fun st => { st with
     exportMData  := cliOptions.any  (· == "--export-mdata")
     exportUnsafe := cliOptions.any (· == "--export-unsafe")
+    renameLastToUnknown := cliOptions.any (· == "--rename-last-to-unknown")
     recursorMap
   }
 
@@ -108,6 +111,9 @@ def dumpName (n : Name) : M Nat := getIdx n "in" (·.visitedNames) ({ · with vi
       ])
     ]
 
+def dumpNameOrUnknown (n : Name) : M Nat := do
+  dumpName <| if (← get).nameToUnknown == n then `unknown else n
+
 def dumpLevel (l : Level) : M Nat := getIdx l "il" (·.visitedLevels) ({ · with visitedLevels := · }) do
   match l with
   | .zero | .mvar _ => unreachable!
@@ -121,8 +127,12 @@ def dumpUparams (uparams : List Name) : M Json := do
   let _ ← (uparams.map (Level.param)).mapM dumpLevel
   pure nameIdxs.toJson
 
-def dumpNames (uparams : List Name) : M Json := do
-  let nameIdxs ← uparams.mapM dumpName
+-- def dumpNames (uparams : List Name) : M Json := do
+--   let nameIdxs ← uparams.mapM dumpName
+--   return nameIdxs.toJson
+
+def dumpNamesOrUnknown (uparams : List Name) : M Json := do
+  let nameIdxs ← uparams.mapM dumpNameOrUnknown
   return nameIdxs.toJson
 
 def removeMData (e : Expr) : M Expr := do
@@ -169,7 +179,7 @@ partial def dumpExprAux (e : Expr) : M Nat := do
     | .sort l => return .mkObj [("sort", ← dumpLevel l)]
     | .const n us => return .mkObj [
       ("const", .mkObj [
-        ("name", ← dumpName n),
+        ("name", ← dumpNameOrUnknown n),
         ("us", (← us.mapM dumpLevel).toJson)
       ])
     ]
@@ -206,7 +216,7 @@ partial def dumpExprAux (e : Expr) : M Nat := do
     ]
     | .proj s i e => return .mkObj [
       ("proj", .mkObj [
-        ("typeName", ← dumpName s),
+        ("typeName", ← dumpNameOrUnknown s),
         ("idx", i),
         ("struct", ← dumpExprAux e)
       ])
@@ -241,7 +251,7 @@ partial def dumpConstant (c : Name) : M Unit := do
     dumpDeps val.type
     dumpObj [
       ("axiom", Json.mkObj [
-        ("name", ← dumpName val.name),
+        ("name", ← dumpNameOrUnknown val.name),
         ("levelParams", ← dumpUparams val.levelParams),
         ("type", ← dumpExpr val.type),
         ("isUnsafe", val.isUnsafe)
@@ -252,13 +262,13 @@ partial def dumpConstant (c : Name) : M Unit := do
     dumpDeps val.value
     dumpObj [
       ("def", Json.mkObj [
-        ("name", ← dumpName val.name),
+        ("name", ← dumpNameOrUnknown val.name),
         ("levelParams", ← dumpUparams val.levelParams),
         ("type", ← dumpExpr val.type),
         ("value", ← dumpExpr val.value),
         ("hints", val.hints.toJson),
         ("safety", val.safety.toJson),
-        ("all", ← dumpNames val.all)
+        ("all", ← dumpNamesOrUnknown val.all)
       ])
     ]
   | .opaqueInfo val => do
@@ -266,11 +276,11 @@ partial def dumpConstant (c : Name) : M Unit := do
     dumpDeps val.value
     dumpObj [
       ("opaque", Json.mkObj [
-        ("name", ← dumpName val.name),
+        ("name", ← dumpNameOrUnknown val.name),
         ("levelParams", ← dumpUparams val.levelParams),
         ("type", ← dumpExpr val.type),
         ("value", ← dumpExpr val.value),
-        ("all", ← dumpNames val.all),
+        ("all", ← dumpNamesOrUnknown val.all),
         ("isUnsafe", val.isUnsafe)
       ])
     ]
@@ -279,11 +289,11 @@ partial def dumpConstant (c : Name) : M Unit := do
     dumpDeps val.value
     dumpObj [
       ("thm", Json.mkObj [
-        ("name", ← dumpName val.name),
+        ("name", ← dumpNameOrUnknown val.name),
         ("levelParams", ← dumpUparams val.levelParams),
         ("type", ← dumpExpr val.type),
         ("value", ← dumpExpr val.value),
-        ("all", ← dumpNames val.all)
+        ("all", ← dumpNamesOrUnknown val.all)
       ])
     ]
   | .quotInfo _ =>
@@ -295,7 +305,7 @@ partial def dumpConstant (c : Name) : M Unit := do
       modify fun st => { st with visitedConstants := st.visitedConstants.insert c }
       dumpObj [
         ("quot", .mkObj [
-          ("name", ← dumpName val.name),
+          ("name", ← dumpNameOrUnknown val.name),
           ("levelParams", ← dumpUparams val.levelParams),
           ("type", ← dumpExpr val.type),
           ("kind", val.kind.toJson)
@@ -347,13 +357,13 @@ partial def dumpConstant (c : Name) : M Unit := do
 
     let inductiveValsJson ← indVals.mapM <| fun indVal => do
       pure <| Json.mkObj [
-          ("name", ← dumpName indVal.name),
+          ("name", ← dumpNameOrUnknown indVal.name),
           ("levelParams", ← dumpUparams indVal.levelParams),
           ("type", ← dumpExpr indVal.type),
           ("numParams", indVal.numParams),
           ("numIndices", indVal.numIndices),
-          ("all", ← dumpNames indVal.all),
-          ("ctors", ← dumpNames indVal.ctors),
+          ("all", ← dumpNamesOrUnknown indVal.all),
+          ("ctors", ← dumpNamesOrUnknown indVal.ctors),
           ("numNested", indVal.numNested),
           ("isRec", indVal.isRec),
           ("isReflexive", indVal.isReflexive),
@@ -361,10 +371,10 @@ partial def dumpConstant (c : Name) : M Unit := do
       ]
     let ctorValsJson ← ctorVals.mapM <| fun ctorVal => do
       pure <| Json.mkObj [
-          ("name", ← dumpName ctorVal.name),
+          ("name", ← dumpNameOrUnknown ctorVal.name),
           ("levelParams", ← dumpUparams ctorVal.levelParams),
           ("type", ← dumpExpr ctorVal.type),
-          ("induct", ← dumpName ctorVal.induct),
+          ("induct", ← dumpNameOrUnknown ctorVal.induct),
           ("cidx", ctorVal.cidx),
           ("numParams", ctorVal.numParams),
           ("numFields", ctorVal.numFields),
@@ -372,10 +382,10 @@ partial def dumpConstant (c : Name) : M Unit := do
       ]
     let recursorValsJson ← recursorVals.mapM <| fun recursorVal => do
       pure <| Json.mkObj [
-          ("name", ← dumpName recursorVal.name),
+          ("name", ← dumpNameOrUnknown recursorVal.name),
           ("levelParams", ← dumpUparams recursorVal.levelParams),
           ("type", ← dumpExpr recursorVal.type),
-          ("all", ← dumpNames recursorVal.all),
+          ("all", ← dumpNamesOrUnknown recursorVal.all),
           ("numParams", recursorVal.numParams),
           ("numIndices", recursorVal.numIndices),
           ("numMotives", recursorVal.numMotives),
@@ -402,7 +412,7 @@ where
   /- Return these for inclusion inline with the exported `recInfo`. -/
   dumpRecRule (rule : RecursorRule) : M Json := do
     return Json.mkObj [
-      ("ctor", ← dumpName rule.ctor),
+      ("ctor", ← dumpNameOrUnknown rule.ctor),
       ("nfields", rule.nfields),
       ("rhs", ← dumpExpr rule.rhs),
     ]
